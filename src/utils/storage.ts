@@ -1,29 +1,12 @@
-import { AttendanceRecord, PayrollRecord, Employee, ImportHistory } from '../types';
+import { Employee, ImportHistory } from '../types';
 
 const STORAGE_KEYS = {
-  ATTENDANCE: 'hr_attendance_records',
-  PAYROLL: 'hr_payroll_records',
-  EMPLOYEES: 'hr_employees',
-  IMPORT_HISTORY: 'hr_import_history'
+  EMPLOYEES: 'hr_employees_v2', // Version bump to avoid conflicts with old structure
+  IMPORT_HISTORY: 'hr_import_history_v2'
 };
 
-export const saveAttendanceRecords = (records: AttendanceRecord[]): void => {
-  localStorage.setItem(STORAGE_KEYS.ATTENDANCE, JSON.stringify(records));
-};
-
-export const getAttendanceRecords = (): AttendanceRecord[] => {
-  const data = localStorage.getItem(STORAGE_KEYS.ATTENDANCE);
-  return data ? JSON.parse(data) : [];
-};
-
-export const savePayrollRecords = (records: PayrollRecord[]): void => {
-  localStorage.setItem(STORAGE_KEYS.PAYROLL, JSON.stringify(records));
-};
-
-export const getPayrollRecords = (): PayrollRecord[] => {
-  const data = localStorage.getItem(STORAGE_KEYS.PAYROLL);
-  return data ? JSON.parse(data) : [];
-};
+// Note: Attendance and Payroll are no longer stored separately.
+// They are processed and merged into the Employee object directly.
 
 export const saveEmployees = (employees: Employee[]): void => {
   localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(employees));
@@ -32,6 +15,10 @@ export const saveEmployees = (employees: Employee[]): void => {
 export const getEmployees = (): Employee[] => {
   const data = localStorage.getItem(STORAGE_KEYS.EMPLOYEES);
   return data ? JSON.parse(data) : [];
+};
+
+export const clearEmployees = (): void => {
+  localStorage.removeItem(STORAGE_KEYS.EMPLOYEES);
 };
 
 export const saveImportHistory = (history: ImportHistory[]): void => {
@@ -46,7 +33,6 @@ export const getImportHistory = (): ImportHistory[] => {
 export const addImportRecord = (record: ImportHistory): void => {
   const history = getImportHistory();
   history.unshift(record);
-  // Keep only last 10 records
   if (history.length > 10) {
     history.splice(10);
   }

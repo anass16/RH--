@@ -1,137 +1,102 @@
 import React, { useState, useEffect } from 'react';
-import { Upload, Users, BarChart3, Database, Settings, UserPlus, Wrench } from 'lucide-react';
+import { Upload, Users, BarChart3, Database, Wrench, UserPlus, Trash2 } from 'lucide-react';
 import FileUpload from './components/FileUpload';
 import EmployeeTable from './components/EmployeeTable';
 import EmployeeDetailPanel from './components/EmployeeDetailPanel';
 import AnalyticsDashboard from './components/AnalyticsDashboard';
-import AddUserModal from './components/AddUserModal';
+import EmployeeFormModal from './components/EmployeeFormModal';
 import FileCorrector from './components/FileCorrector';
-import { Employee, AttendanceRecord, PayrollRecord, ImportHistory, UploadSummary } from './types';
-import { ValidationResult } from './utils/fileValidation';
-import { 
-  normalizeAttendanceData, 
-  normalizePayrollData, 
-  mergeEmployeeData,
-  generateEmployeeKey 
-} from './utils/dataProcessor';
-import {
-  saveAttendanceRecords,
-  savePayrollRecords,
-  saveEmployees,
-  getAttendanceRecords,
-  getPayrollRecords,
-  getEmployees,
-  addImportRecord,
-  getImportHistory
-} from './utils/storage';
+import { Employee, ImportHistory, UploadSummary } from './types';
+import { upsertEmployeeData } from './utils/dataProcessor';
+import { saveEmployees, getEmployees, addImportRecord, getImportHistory, clearEmployees } from './utils/storage';
+import { analyzeAndCorrectFile } from './utils/fileCorrector';
+import { downloadCSV } from './utils/csvDownloader';
+import * as XLSX from 'xlsx';
+import Papa from 'papaparse';
 
 type ActiveView = 'upload' | 'employees' | 'analytics' | 'corrector';
 
 function App() {
   const [activeView, setActiveView] = useState<ActiveView>('upload');
   const [employees, setEmployees] = useState<Employee[]>([]);
-  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
-  const [payrollRecords, setPayrollRecords] = useState<PayrollRecord[]>([]);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
   const [isDetailPanelOpen, setIsDetailPanelOpen] = useState(false);
-  const [isAddUserModalOpen, setIsAddUserModalOpen] = useState(false);
+  const [isFormModalOpen, setIsFormModalOpen] = useState(false);
+  const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [importHistory, setImportHistory] = useState<ImportHistory[]>([]);
-  const [selectedDepartment, setSelectedDepartment] = useState<string>('');
+  const [lastUploadReports, setLastUploadReports] = useState<{ suggestions?: any[][], conflicts?: any[][] }>({});
 
-  // Load data on component mount
   useEffect(() => {
-    const loadedAttendance = getAttendanceRecords();
-    const loadedPayroll = getPayrollRecords();
-    const loadedEmployees = getEmployees();
-    const loadedHistory = getImportHistory();
-
-    setAttendanceRecords(loadedAttendance);
-    setPayrollRecords(loadedPayroll);
-    setEmployees(loadedEmployees);
-    setImportHistory(loadedHistory);
+    setEmployees(getEmployees());
+    setImportHistory(getImportHistory());
   }, []);
 
-  const handleFileProcessed = async (result: ValidationResult, file: File) => {
-    if (!result.isValid || !result.data) {
-      return;
-    }
-
-    const summary: UploadSummary = {
-      inserted: 0,
-      updated: 0,
-      skipped: 0,
-      errors: 0,
-      errorMessages: []
-    };
+  const handleFileProcessed = async (file: File) => {
+    setLastUploadReports({});
+    let rawData: any[][] = [];
 
     try {
-      let currentAttendance = getAttendanceRecords();
-      let currentPayroll = getPayrollRecords();
-
-      if (result.fileType === 'attendance') {
-        const normalizedData = normalizeAttendanceData(result.data);
-        
-        normalizedData.forEach(newRecord => {
-          const existingIndex = currentAttendance.findIndex(existing => 
-            existing.employeeId === newRecord.employeeId &&
-            existing.punchDateTime === newRecord.punchDateTime
-          );
-          
-          if (existingIndex >= 0) {
-            currentAttendance[existingIndex] = newRecord;
-            summary.updated++;
-          } else {
-            currentAttendance.push(newRecord);
-            summary.inserted++;
-          }
-        });
-
-        setAttendanceRecords(currentAttendance);
-        saveAttendanceRecords(currentAttendance);
-        
-      } else if (result.fileType === 'payroll') {
-        const normalizedData = normalizePayrollData(result.data);
-        
-        normalizedData.forEach(newRecord => {
-          const key = generateEmployeeKey(newRecord.name, newRecord.department);
-          const existingIndex = currentPayroll.findIndex(existing => 
-            generateEmployeeKey(existing.name, existing.department) === key &&
-            existing.periodStart === newRecord.periodStart
-          );
-          
-          if (existingIndex >= 0) {
-            currentPayroll[existingIndex] = newRecord;
-            summary.updated++;
-          } else {
-            currentPayroll.push(newRecord);
-            summary.inserted++;
-          }
-        });
-
-        setPayrollRecords(currentPayroll);
-        savePayrollRecords(currentPayroll);
+      if (file.type === 'text/csv' || file.name.toLowerCase().endsWith('.csv')) {
+        const text = await file.text();
+        const result = Papa.parse(text, { header: false, skipEmptyLines: true });
+        if (result.errors.length) throw new Error(`CSV parsing error: ${result.errors[0].message}`);
+        rawData = result.data as any[][];
+      } else {
+        const arrayBuffer = await file.arrayBuffer();
+        const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+        if (!workbook.SheetNames || workbook.SheetNames.length === 0) throw new Error('Excel file has no sheets.');
+        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+        rawData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
       }
 
-      // Merge data and update employees state
-      const mergedEmployees = mergeEmployeeData(currentAttendance, currentPayroll);
-      setEmployees(mergedEmployees);
-      saveEmployees(mergedEmployees);
+      if (!Array.isArray(rawData)) throw new Error("Parsed file data is not an array. Cannot process.");
 
-      // Add to import history
+      const { report, standardizedRecords, quarantinedRows } = analyzeAndCorrectFile(rawData);
+      
+      const { employees: updatedEmployees, summary: upsertSummary, conflicts } = upsertEmployeeData(
+        getEmployees(),
+        standardizedRecords,
+        report.period || {}
+      );
+      
+      setEmployees(updatedEmployees);
+      saveEmployees(updatedEmployees);
+
+      const finalSummary: UploadSummary = {
+        ...upsertSummary,
+        errors: 0, // Errors are now handled via conflicts/quarantine
+        quarantined: quarantinedRows.length,
+        errorMessages: report.warnings,
+        skipped: conflicts.length > 1 ? conflicts.length - 1 : 0
+      };
+
       const importRecord: ImportHistory = {
         id: Date.now().toString(),
         fileName: file.name,
-        fileType: result.fileType || 'unknown',
+        fileType: report.detected_format || 'unknown',
         uploadDate: new Date().toISOString(),
-        summary
+        summary: finalSummary
       };
       
       addImportRecord(importRecord);
       setImportHistory(getImportHistory());
-      
+
+      // Generate reports for download
+      const reportsToSave: { suggestions?: any[][], conflicts?: any[][] } = {};
+      if (quarantinedRows.length > 0) {
+        const suggestions = [['Quarantined Row Data', 'Suggested Matricule', 'Suggested Name']];
+        // This is a placeholder for a real suggestion engine
+        quarantinedRows.forEach(row => suggestions.push([row.join(' | ')]));
+        reportsToSave.suggestions = suggestions;
+      }
+      if (conflicts.length > 1) { // Header row + data
+        reportsToSave.conflicts = conflicts;
+      }
+      setLastUploadReports(reportsToSave);
+
     } catch (error) {
-      summary.errors++;
-      summary.errorMessages.push(error instanceof Error ? error.message : 'Unknown error');
+       // This will be caught by the FileUpload component's error handler
+       throw error;
     }
   };
 
@@ -140,77 +105,81 @@ function App() {
     setIsDetailPanelOpen(true);
   };
 
-  const handleAddUser = (newUserData: { name: string; department: string; status: string }) => {
-    const key = generateEmployeeKey(newUserData.name, newUserData.department);
-    
-    // Avoid duplicate entries
-    if (employees.some(emp => emp.id === key)) {
-      alert('An employee with this name and department already exists.');
-      return;
-    }
-
-    const newEmployee: Employee = {
-      id: key,
-      name: newUserData.name,
-      department: newUserData.department,
-      status: newUserData.status,
-      daysWorked: 0,
-      daysOff: 0,
-      totalDays: 0,
-      period: 'N/A',
-      attendanceRecords: [],
-    };
-
-    const updatedEmployees = [...employees, newEmployee].sort((a, b) => a.name.localeCompare(b.name));
-    setEmployees(updatedEmployees);
-    saveEmployees(updatedEmployees);
-    setIsAddUserModalOpen(false);
+  const openAddModal = () => {
+    setEditingEmployee(null);
+    setIsFormModalOpen(true);
   };
 
-  const handleRemoveUser = (employeeId: string) => {
+  const openEditModal = (employee: Employee) => {
+    setEditingEmployee(employee);
+    setIsFormModalOpen(true);
+  };
+
+  const handleSaveEmployee = (userData: { matricule: string; firstName: string; lastName: string; department: string; status: string }) => {
+    const now = new Date().toISOString();
+    let updatedEmployees: Employee[];
+
+    if (editingEmployee) { // Update mode
+      updatedEmployees = employees.map(emp => {
+        if (emp.matricule === editingEmployee.matricule) {
+          return { ...emp, ...userData, updatedAt: now };
+        }
+        return emp;
+      });
+    } else { // Create mode
+      if (employees.some(emp => emp.matricule === userData.matricule)) {
+        alert('An employee with this Matricule already exists.');
+        return;
+      }
+      const newEmployee: Employee = {
+        ...userData,
+        daysWorked: 0, daysOff: 0, totalDays: 0,
+        period: 'N/A', attendanceRecords: [],
+        createdAt: now, updatedAt: now,
+      };
+      updatedEmployees = [...employees, newEmployee];
+    }
+    
+    const sortedEmployees = updatedEmployees.sort((a, b) => 
+      `${a.lastName} ${a.firstName}`.localeCompare(`${b.lastName} ${b.firstName}`)
+    );
+    setEmployees(sortedEmployees);
+    saveEmployees(sortedEmployees);
+    setIsFormModalOpen(false);
+    setEditingEmployee(null);
+  };
+
+  const handleRemoveUser = (matricule: string) => {
     if (window.confirm('Are you sure you want to remove this employee? This action cannot be undone.')) {
-      const updatedEmployees = employees.filter(emp => emp.id !== employeeId);
+      const updatedEmployees = employees.filter(emp => emp.matricule !== matricule);
       setEmployees(updatedEmployees);
       saveEmployees(updatedEmployees);
     }
   };
 
-  const handleExportEmployees = (employeesToExport: Employee[]) => {
-    const csvContent = [
-      ['Name', 'Department', 'Days Worked', 'Days Off', 'Total Days', 'Status', 'Period'],
-      ...employeesToExport.map(emp => [
-        emp.name,
-        emp.department,
-        emp.daysWorked.toString(),
-        emp.daysOff.toString(),
-        emp.totalDays.toString(),
-        emp.status,
-        emp.period
-      ])
-    ].map(row => row.join(',')).join('\n');
+  const handleDeleteAllEmployees = () => {
+    if (window.confirm('Are you sure you want to delete ALL employees? This action is permanent and cannot be undone.')) {
+      setEmployees([]);
+      clearEmployees();
+    }
+  };
 
-    const blob = new Blob([csvContent], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `employees_export_${new Date().toISOString().split('T')[0]}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.URL.revokeObjectURL(url);
+  const handleExportEmployees = (employeesToExport: Employee[]) => {
+    const csvData = [
+      ['Matricule', 'First Name', 'Last Name', 'Department', 'Days Worked', 'Days Off', 'Total Days', 'Status', 'Period'],
+      ...employeesToExport.map(emp => [
+        emp.matricule, emp.firstName, emp.lastName, emp.department,
+        emp.daysWorked, emp.daysOff, emp.totalDays,
+        emp.status, emp.period
+      ])
+    ];
+    downloadCSV(csvData, `employees_export_${new Date().toISOString().split('T')[0]}.csv`);
   };
 
   const departments = Array.from(new Set(employees.map(emp => emp.department))).filter(Boolean).sort();
 
-  const systemStats = {
-    totalEmployees: employees.length,
-    filesProcessed: importHistory.length,
-    pendingReviews: employees.filter(emp => emp.status === 'Pending').length
-  };
-
   return (
     <div className="min-h-screen bg-gray-100">
-      {/* Header */}
       <header className="bg-white shadow-sm border-b border-gray-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex justify-between items-center py-4">
@@ -218,134 +187,59 @@ function App() {
               <Database className="h-8 w-8 text-green-600" />
               <h1 className="text-2xl font-bold text-gray-900">HR Attendance Dashboard</h1>
             </div>
-            <div className="text-sm text-gray-500">
-              {employees.length} employees • {importHistory.length} files processed
-            </div>
           </div>
         </div>
       </header>
 
-      {/* Navigation */}
       <nav className="bg-white border-b border-gray-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex space-x-8">
-            <button
-              onClick={() => setActiveView('upload')}
-              className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${
-                activeView === 'upload'
-                  ? 'border-green-500 text-green-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <Upload className="w-4 h-4" />
-              <span>Upload Attendance</span>
+            <button onClick={() => setActiveView('upload')} className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${activeView === 'upload' ? 'border-green-500 text-green-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}>
+              <Upload className="w-4 h-4" /> <span>Upload</span>
             </button>
-            <button
-              onClick={() => setActiveView('employees')}
-              className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${
-                activeView === 'employees'
-                  ? 'border-green-500 text-green-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <Users className="w-4 h-4" />
-              <span>Employee Management</span>
+            <button onClick={() => setActiveView('employees')} className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${activeView === 'employees' ? 'border-green-500 text-green-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}>
+              <Users className="w-4 h-4" /> <span>Employees</span>
             </button>
-            <button
-              onClick={() => setActiveView('analytics')}
-              className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${
-                activeView === 'analytics'
-                  ? 'border-green-500 text-green-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" />
-              <span>Analytics Dashboard</span>
+            <button onClick={() => setActiveView('analytics')} className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${activeView === 'analytics' ? 'border-green-500 text-green-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}>
+              <BarChart3 className="w-4 h-4" /> <span>Analytics</span>
             </button>
-            <button
-              onClick={() => setActiveView('corrector')}
-              className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${
-                activeView === 'corrector'
-                  ? 'border-green-500 text-green-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
-              }`}
-            >
-              <Wrench className="w-4 h-4" />
-              <span>File Corrector</span>
+            <button onClick={() => setActiveView('corrector')} className={`flex items-center space-x-2 py-4 px-1 border-b-2 font-medium text-sm ${activeView === 'corrector' ? 'border-green-500 text-green-600' : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'}`}>
+              <Wrench className="w-4 h-4" /> <span>File Corrector</span>
             </button>
           </div>
         </div>
       </nav>
 
-      {/* Main Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
         {activeView === 'upload' && (
           <div className="space-y-6">
             <div className="bg-white rounded-lg shadow p-6">
-              <div className="flex items-center space-x-3 mb-6">
-                <Upload className="h-6 w-6 text-green-600" />
-                <h2 className="text-xl font-semibold text-gray-900">Upload Attendance Files</h2>
-              </div>
-              <FileUpload onFileProcessed={handleFileProcessed} />
+              <FileUpload onFileProcessed={handleFileProcessed} lastUploadReports={lastUploadReports} />
             </div>
-
-            {/* Import History */}
             {importHistory.length > 0 && (
               <div className="bg-white rounded-lg shadow">
-                <div className="px-6 py-4 border-b border-gray-200">
-                  <h3 className="text-lg font-medium text-gray-900">Import History</h3>
-                </div>
+                <div className="px-6 py-4 border-b border-gray-200"><h3 className="text-lg font-medium text-gray-900">Import History</h3></div>
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-gray-200">
                     <thead className="bg-gray-50">
                       <tr>
-                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                          File Name
-                        </th>
-                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                          Type
-                        </th>
-                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                          Date
-                        </th>
-                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                          Inserted
-                        </th>
-                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                          Updated
-                        </th>
-                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">
-                          Errors
-                        </th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">File</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Inserted</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Updated</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quarantined</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Skipped</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Warnings</th>
                       </tr>
                     </thead>
                     <tbody className="bg-white divide-y divide-gray-200">
-                      {importHistory.map((record, index) => (
-                        <tr key={record.id} className={index % 2 === 0 ? 'bg-white' : 'bg-gray-50'}>
-                          <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
-                            {record.fileName}
-                          </td>
-                          <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                            <span className={`inline-flex px-2 py-1 text-xs font-semibold rounded-full ${
-                              record.fileType === 'attendance' 
-                                ? 'bg-blue-100 text-blue-800'
-                                : 'bg-purple-100 text-purple-800'
-                            }`}>
-                              {record.fileType}
-                            </span>
-                          </td>
-                          <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
-                            {new Date(record.uploadDate).toLocaleDateString()}
-                          </td>
-                          <td className="px-6 py-4 whitespace-nowrap text-sm text-green-600">
-                            {record.summary.inserted}
-                          </td>
-                          <td className="px-6 py-4 whitespace-nowrap text-sm text-blue-600">
-                            {record.summary.updated}
-                          </td>
-                          <td className="px-6 py-4 whitespace-nowrap text-sm text-red-600">
-                            {record.summary.errors}
-                          </td>
+                      {importHistory.map((record) => (
+                        <tr key={record.id}>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{record.fileName}</td>
+                          <td className="px-6 py-4 text-sm text-green-600">{record.summary.inserted}</td>
+                          <td className="px-6 py-4 text-sm text-blue-600">{record.summary.updated}</td>
+                          <td className="px-6 py-4 text-sm text-yellow-600">{record.summary.quarantined}</td>
+                          <td className="px-6 py-4 text-sm text-orange-600">{record.summary.skipped}</td>
+                          <td className="px-6 py-4 text-sm text-red-600">{record.summary.errorMessages.length}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -359,113 +253,34 @@ function App() {
         {activeView === 'employees' && (
           <div className="space-y-6">
             <div className="bg-white rounded-lg shadow p-6">
-              <div className="flex items-center justify-between mb-6">
-                <div className="flex items-center space-x-3">
-                  <Users className="h-6 w-6 text-green-600" />
-                  <h2 className="text-xl font-semibold text-gray-900">Employee Management</h2>
-                </div>
-                <div className="flex items-center space-x-4">
-                  <button
-                    onClick={() => setActiveView('upload')}
-                    className="inline-flex items-center px-4 py-2 border border-gray-300 rounded-md text-sm font-medium text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500"
-                  >
-                    <Upload className="w-4 h-4 mr-2" />
-                    Upload Files
+              <div className="flex items-center justify-between mb-6 flex-wrap gap-4">
+                <h2 className="text-xl font-semibold text-gray-900">Employee Management</h2>
+                <div className="flex items-center gap-2">
+                  <button onClick={openAddModal} className="inline-flex items-center px-4 py-2 border border-transparent rounded-md text-sm font-medium text-white bg-green-600 hover:bg-green-700">
+                    <UserPlus className="w-4 h-4 mr-2" /> Add Employee
                   </button>
-                   <button
-                    onClick={() => setIsAddUserModalOpen(true)}
-                    className="inline-flex items-center px-4 py-2 border border-transparent rounded-md text-sm font-medium text-white bg-green-600 hover:bg-green-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-green-500"
-                  >
-                    <UserPlus className="w-4 h-4 mr-2" />
-                    Add Employee
+                  <button onClick={handleDeleteAllEmployees} className="inline-flex items-center px-4 py-2 border border-transparent rounded-md text-sm font-medium text-white bg-red-600 hover:bg-red-700">
+                    <Trash2 className="w-4 h-4 mr-2" /> Delete All
                   </button>
                 </div>
               </div>
-              <EmployeeTable
-                employees={employees}
-                onEmployeeClick={handleEmployeeClick}
-                onExport={handleExportEmployees}
-                onRemoveEmployee={handleRemoveUser}
-              />
+              <EmployeeTable employees={employees} onEmployeeClick={handleEmployeeClick} onExport={handleExportEmployees} onRemoveEmployee={handleRemoveUser} onEditEmployee={openEditModal} />
             </div>
           </div>
         )}
 
-        {activeView === 'analytics' && (
-          <div className="space-y-6">
-            <div className="bg-white rounded-lg shadow p-6">
-              <div className="flex items-center justify-between mb-6">
-                <div className="flex items-center space-x-3">
-                  <BarChart3 className="h-6 w-6 text-green-600" />
-                  <h2 className="text-xl font-semibold text-gray-900">Analytics Dashboard</h2>
-                </div>
-                
-                {/* Filters */}
-                {departments.length > 0 && (
-                  <div className="flex items-center space-x-4">
-                    <select
-                      value={selectedDepartment}
-                      onChange={(e) => setSelectedDepartment(e.target.value)}
-                      className="px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-green-500 focus:border-transparent"
-                    >
-                      <option value="">All Departments</option>
-                      {departments.map(dept => (
-                        <option key={dept} value={dept}>{dept}</option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-              
-              <AnalyticsDashboard
-                employees={employees}
-                selectedDepartment={selectedDepartment}
-              />
-            </div>
-          </div>
-        )}
-
-        {activeView === 'corrector' && (
-          <FileCorrector />
-        )}
-
-        {/* System Status */}
-        <div className="mt-8 bg-white rounded-lg shadow p-6">
-          <div className="flex items-center space-x-3 mb-4">
-            <Settings className="h-5 w-5 text-gray-600" />
-            <h3 className="text-lg font-medium text-gray-900">System Status</h3>
-          </div>
-          <div className="grid grid-cols-3 gap-4">
-            <div className="text-center">
-              <p className="text-2xl font-semibold text-gray-900">{systemStats.totalEmployees}</p>
-              <p className="text-sm text-gray-500">Total Employees</p>
-            </div>
-            <div className="text-center">
-              <p className="text-2xl font-semibold text-gray-900">{systemStats.filesProcessed}</p>
-              <p className="text-sm text-gray-500">Files Processed</p>
-            </div>
-            <div className="text-center">
-              <p className="text-2xl font-semibold text-gray-900">{systemStats.pendingReviews}</p>
-              <p className="text-sm text-gray-500">Pending Reviews</p>
-            </div>
-          </div>
-        </div>
+        {activeView === 'analytics' && <AnalyticsDashboard employees={employees} />}
+        {activeView === 'corrector' && <FileCorrector />}
       </main>
 
-      {/* Modals and Panels */}
-      <EmployeeDetailPanel
-        employee={selectedEmployee}
-        isOpen={isDetailPanelOpen}
-        onClose={() => {
-          setIsDetailPanelOpen(false);
-          setSelectedEmployee(null);
-        }}
-      />
-      <AddUserModal
-        isOpen={isAddUserModalOpen}
-        onClose={() => setIsAddUserModalOpen(false)}
-        onSave={handleAddUser}
-        existingDepartments={departments}
+      <EmployeeDetailPanel employee={selectedEmployee} isOpen={isDetailPanelOpen} onClose={() => setIsDetailPanelOpen(false)} />
+      <EmployeeFormModal 
+        isOpen={isFormModalOpen} 
+        onClose={() => setIsFormModalOpen(false)} 
+        onSave={handleSaveEmployee} 
+        initialData={editingEmployee}
+        existingDepartments={departments} 
+        existingMatricules={employees.map(e => e.matricule)} 
       />
     </div>
   );

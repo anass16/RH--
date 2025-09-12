@@ -1,5 +1,5 @@
 export interface AttendanceRecord {
-  employeeId: string;
+  employeeId: string; // This will be the Matricule
   employeeName: string;
   department?: string;
   punchDateTime: string;
@@ -9,7 +9,9 @@ export interface AttendanceRecord {
 }
 
 export interface PayrollRecord {
-  name: string;
+  matricule: string;
+  firstName: string;
+  lastName: string;
   department: string;
   daysWorked: number;
   daysOff: number;
@@ -20,8 +22,9 @@ export interface PayrollRecord {
 }
 
 export interface Employee {
-  id: string;
-  name: string;
+  matricule: string;
+  firstName: string;
+  lastName: string;
   department: string;
   daysWorked: number;
   daysOff: number;
@@ -29,13 +32,17 @@ export interface Employee {
   status: string;
   period: string;
   attendanceRecords: AttendanceRecord[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface UploadSummary {
   inserted: number;
   updated: number;
-  skipped: number;
+  skipped: number; // For conflicts
   errors: number;
+  quarantined: number; // For rows missing matricule
+  fileDuplicates: number; // For matricules duplicated within the same file
   errorMessages: string[];
 }
 
@@ -62,7 +69,7 @@ export interface Analytics {
 }
 
 export interface CorrectionReport {
-  detected_format: 'attendance' | 'payroll' | 'unknown';
+  detected_format: 'attendance' | 'payroll' | 'personnel' | 'unknown';
   header_row_index: number;
   mappings: {
     original_index: number;
