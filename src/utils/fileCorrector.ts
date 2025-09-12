@@ -24,6 +24,12 @@ const PERIOD_KEYS = {
     end: ['date de fin', 'end date']
 };
 
+const normalizeMatricule = (v: any): string => {
+    if (v === null || v === undefined) return '';
+    // Preserve leading zeros by ensuring it's treated as a string, then trim.
+    return String(v).trim().replace(/\u200B|\u200E|\u200F/g, "");
+};
+
 function excelSerialDateToJSDate(serial: number): Date | null {
     if (typeof serial !== 'number' || serial < 1) return null;
     const utc_days = Math.floor(serial - 25569);
@@ -181,7 +187,7 @@ export function analyzeAndCorrectFile(rawData: any[][]): {
   const lastNameMapped = mappedStandardHeaders.includes('LastName');
 
   dataRows.forEach(row => {
-    const matricule = String(row[parseInt(matriculeOriginalIndex)] || '').trim();
+    const matricule = normalizeMatricule(row[parseInt(matriculeOriginalIndex)]);
     if (!matricule) {
       quarantinedRows.push(row);
     } else {
@@ -189,7 +195,7 @@ export function analyzeAndCorrectFile(rawData: any[][]): {
       
       Object.entries(indexToStandardHeader).forEach(([index, standardHeader]) => {
         const val = row[parseInt(index)];
-        record[standardHeader] = (standardHeader === 'Matricule.') ? String(val || '').trim() : val;
+        record[standardHeader] = (standardHeader === 'Matricule.') ? matricule : val;
       });
 
       if (!firstNameMapped && !lastNameMapped && nameMapped) {

@@ -44,6 +44,9 @@ export interface UploadSummary {
   quarantined: number; // For rows missing matricule
   fileDuplicates: number; // For matricules duplicated within the same file
   errorMessages: string[];
+  // Attendance-specific
+  matchedRows?: number;
+  unmatchedRows?: number;
 }
 
 export interface ImportHistory {

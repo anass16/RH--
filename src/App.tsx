@@ -7,7 +7,7 @@ import AnalyticsDashboard from './components/AnalyticsDashboard';
 import EmployeeFormModal from './components/EmployeeFormModal';
 import FileCorrector from './components/FileCorrector';
 import { Employee, ImportHistory, UploadSummary } from './types';
-import { upsertEmployeeData } from './utils/dataProcessor';
+import { upsertEmployeeData, linkAttendanceData } from './utils/dataProcessor';
 import { saveEmployees, getEmployees, addImportRecord, getImportHistory, clearEmployees } from './utils/storage';
 import { analyzeAndCorrectFile } from './utils/fileCorrector';
 import { downloadCSV } from './utils/csvDownloader';
@@ -24,7 +24,7 @@ function App() {
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingEmployee, setEditingEmployee] = useState<Employee | null>(null);
   const [importHistory, setImportHistory] = useState<ImportHistory[]>([]);
-  const [lastUploadReports, setLastUploadReports] = useState<{ suggestions?: any[][], conflicts?: any[][] }>({});
+  const [lastUploadReports, setLastUploadReports] = useState<{ suggestions?: any[][], conflicts?: any[][], unmatched_attendance?: any[][] }>({});
 
   useEffect(() => {
     setEmployees(getEmployees());
@@ -53,22 +53,47 @@ function App() {
 
       const { report, standardizedRecords, quarantinedRows } = analyzeAndCorrectFile(rawData);
       
-      const { employees: updatedEmployees, summary: upsertSummary, conflicts } = upsertEmployeeData(
-        getEmployees(),
-        standardizedRecords,
-        report.period || {}
-      );
-      
+      let finalSummary: UploadSummary;
+      let updatedEmployees: Employee[];
+      const reportsToSave: { suggestions?: any[][], conflicts?: any[][], unmatched_attendance?: any[][] } = {};
+
+      if (report.detected_format === 'attendance') {
+        const { employees: linkedEmployees, summary: linkSummary, unmatchedRows } = linkAttendanceData(
+            getEmployees(),
+            standardizedRecords
+        );
+        updatedEmployees = linkedEmployees;
+        finalSummary = {
+            inserted: 0, updated: 0, skipped: 0, errors: 0, fileDuplicates: 0,
+            quarantined: quarantinedRows.length,
+            matchedRows: linkSummary.matchedRows,
+            unmatchedRows: linkSummary.unmatchedRows,
+            errorMessages: report.warnings,
+        };
+        if (unmatchedRows.length > 1) {
+            reportsToSave.unmatched_attendance = unmatchedRows;
+        }
+      } else { // Payroll or Personnel
+        const { employees: upsertedEmployees, summary: upsertSummary, conflicts } = upsertEmployeeData(
+            getEmployees(),
+            standardizedRecords,
+            report.period || {}
+        );
+        updatedEmployees = upsertedEmployees;
+        finalSummary = {
+            ...upsertSummary,
+            errors: 0,
+            quarantined: quarantinedRows.length,
+            errorMessages: report.warnings,
+            skipped: conflicts.length > 1 ? conflicts.length - 1 : 0
+        };
+        if (conflicts.length > 1) {
+            reportsToSave.conflicts = conflicts;
+        }
+      }
+
       setEmployees(updatedEmployees);
       saveEmployees(updatedEmployees);
-
-      const finalSummary: UploadSummary = {
-        ...upsertSummary,
-        errors: 0, // Errors are now handled via conflicts/quarantine
-        quarantined: quarantinedRows.length,
-        errorMessages: report.warnings,
-        skipped: conflicts.length > 1 ? conflicts.length - 1 : 0
-      };
 
       const importRecord: ImportHistory = {
         id: Date.now().toString(),
@@ -81,21 +106,14 @@ function App() {
       addImportRecord(importRecord);
       setImportHistory(getImportHistory());
 
-      // Generate reports for download
-      const reportsToSave: { suggestions?: any[][], conflicts?: any[][] } = {};
       if (quarantinedRows.length > 0) {
         const suggestions = [['Quarantined Row Data', 'Suggested Matricule', 'Suggested Name']];
-        // This is a placeholder for a real suggestion engine
         quarantinedRows.forEach(row => suggestions.push([row.join(' | ')]));
         reportsToSave.suggestions = suggestions;
-      }
-      if (conflicts.length > 1) { // Header row + data
-        reportsToSave.conflicts = conflicts;
       }
       setLastUploadReports(reportsToSave);
 
     } catch (error) {
-       // This will be caught by the FileUpload component's error handler
        throw error;
     }
   };
@@ -224,22 +242,26 @@ function App() {
                     <thead className="bg-gray-50">
                       <tr>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">File</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Type</th>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Inserted</th>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Updated</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Matched</th>
+                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Unmatched</th>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quarantined</th>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Skipped</th>
-                        <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Warnings</th>
                       </tr>
                     </thead>
                     <tbody className="bg-white divide-y divide-gray-200">
                       {importHistory.map((record) => (
                         <tr key={record.id}>
                           <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{record.fileName}</td>
-                          <td className="px-6 py-4 text-sm text-green-600">{record.summary.inserted}</td>
-                          <td className="px-6 py-4 text-sm text-blue-600">{record.summary.updated}</td>
+                          <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{record.fileType}</td>
+                          <td className="px-6 py-4 text-sm text-green-600">{record.summary.inserted > 0 ? record.summary.inserted : '-'}</td>
+                          <td className="px-6 py-4 text-sm text-blue-600">{record.summary.updated > 0 ? record.summary.updated : '-'}</td>
+                          <td className="px-6 py-4 text-sm text-green-600">{record.summary.matchedRows ?? '-'}</td>
+                          <td className="px-6 py-4 text-sm text-red-600">{record.summary.unmatchedRows ?? '-'}</td>
                           <td className="px-6 py-4 text-sm text-yellow-600">{record.summary.quarantined}</td>
                           <td className="px-6 py-4 text-sm text-orange-600">{record.summary.skipped}</td>
-                          <td className="px-6 py-4 text-sm text-red-600">{record.summary.errorMessages.length}</td>
                         </tr>
                       ))}
                     </tbody>

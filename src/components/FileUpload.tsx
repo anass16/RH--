@@ -7,6 +7,7 @@ interface FileUploadProps {
   lastUploadReports: {
     suggestions?: any[][];
     conflicts?: any[][];
+    unmatched_attendance?: any[][];
   };
   accept?: string;
   multiple?: boolean;
@@ -93,7 +94,7 @@ const FileUpload: React.FC<FileUploadProps> = ({
         </div>
       )}
 
-      {(lastUploadReports.suggestions || lastUploadReports.conflicts) && (
+      {(lastUploadReports.suggestions || lastUploadReports.conflicts || lastUploadReports.unmatched_attendance) && (
         <div className="bg-yellow-50 p-4 rounded-lg border border-yellow-200 space-y-3">
             <h4 className="font-medium text-yellow-800">Post-Upload Reports</h4>
             <div className="flex flex-wrap gap-3">
@@ -105,6 +106,11 @@ const FileUpload: React.FC<FileUploadProps> = ({
             {lastUploadReports.conflicts && (
                 <button onClick={() => downloadCSV(lastUploadReports.conflicts!, 'conflicts.csv')} className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md text-white bg-red-600 hover:bg-red-700">
                     <Download className="w-4 h-4 mr-2" /> Download Conflicts ({lastUploadReports.conflicts.length - 1} rows)
+                </button>
+            )}
+            {lastUploadReports.unmatched_attendance && (
+                <button onClick={() => downloadCSV(lastUploadReports.unmatched_attendance!, 'unmatched_attendance.csv')} className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md text-white bg-orange-600 hover:bg-orange-700">
+                    <Download className="w-4 h-4 mr-2" /> Download Unmatched Attendance ({lastUploadReports.unmatched_attendance.length - 1} rows)
                 </button>
             )}
             </div>
