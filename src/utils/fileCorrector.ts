@@ -1,8 +1,11 @@
 import { CorrectionReport } from '../types';
+import { toZonedTime, format as formatDateFns } from 'date-fns-tz';
+
+const TIMEZONE = 'Africa/Casablanca';
 
 const SHARED_HEADERS: { [key: string]: string[] } = {
   'Matricule.': ['matricule', 'matricule.', 'id', 'code'],
-  'Name': ['name', 'nom', 'nom.', 'full name', 'names', 'personnel'], // Kept for splitting
+  'Name': ['name', 'nom', 'nom.', 'full name', 'names', 'personnel', 'first name', 'last name'],
   'FirstName': ['first name', 'firstname', 'prénom', 'prenom'],
   'LastName': ['last name', 'lastname', 'nom de famille'],
   'Department': ['department', 'departement', 'département', 'service', 'dept'],
@@ -12,9 +15,11 @@ const SHARED_HEADERS: { [key: string]: string[] } = {
 
 const ATTENDANCE_HEADERS: { [key: string]: string[] } = {
   ...SHARED_HEADERS,
-  'Temps.': ['temps', 'temps.', 'time', 'datetime', 'date'],
-  'E/S.': ['e/s', 'e/s.', 'in/out', 'punch type', 'type'],
-  'E/S calculée.': ['e/s calculée', 'e/s calculée.'],
+  'Date': ['date', 'jour', 'day'],
+  'Punch': ['e/s', 'e/s.', 'in/out', 'punch type', 'type', 'entré', 'sortie', 'punch in/out'],
+  'Hours': ['temps', 'heures', 'hours', 'durée', 'duration', 'temps.'],
+  'Absence': ['absence', 'absent', 'etat', 'status_abs', 'code_abs'],
+  'Lateness': ['retard', 'delay_min', 'late_min'],
   'Note.': ['note', 'note.', 'notes', 'remark', 'remarque'],
   'Opération.': ['opération', 'opération.', 'operation'],
 };
@@ -26,26 +31,47 @@ const PERIOD_KEYS = {
 
 const normalizeMatricule = (v: any): string => {
     if (v === null || v === undefined) return '';
-    // Preserve leading zeros by ensuring it's treated as a string, then trim.
     return String(v).trim().replace(/\u200B|\u200E|\u200F/g, "");
 };
 
-function excelSerialDateToJSDate(serial: number): Date | null {
+function excelSerialDateToYMD(serial: number): string | null {
     if (typeof serial !== 'number' || serial < 1) return null;
-    const utc_days = Math.floor(serial - 25569);
-    const date_utc = new Date(utc_days * 86400 * 1000);
-    const timezoneOffset = date_utc.getTimezoneOffset() * 60000;
-    return new Date(date_utc.getTime() + timezoneOffset);
+    // Excel's epoch starts on 1899-12-30 for compatibility with Lotus 1-2-3's leap year bug
+    const excelEpoch = new Date(Date.UTC(1899, 11, 30));
+    const date = new Date(excelEpoch.getTime() + serial * 86400 * 1000);
+    // Format the date in the target timezone to get the correct YYYY-MM-DD
+    return formatDateFns(date, 'yyyy-MM-dd', { timeZone: TIMEZONE });
 }
 
-function formatDate(date: Date | string | undefined): string {
-    if (!date) return '';
-    if (typeof date === 'string') return date;
-    return date.toLocaleDateString('en-CA'); // YYYY-MM-DD format
+function normalizeDateValue(value: any): string {
+    if (value === null || value === undefined || value === '') return '';
+    
+    // If it's a number, it's likely an Excel serial date
+    if (typeof value === 'number') {
+        const ymd = excelSerialDateToYMD(value);
+        if (ymd) return ymd;
+    }
+
+    const strValue = String(value).trim();
+    
+    // Attempt to parse various string formats
+    try {
+        // Handles 'YYYY-MM-DD', 'MM/DD/YYYY', etc.
+        const date = new Date(strValue);
+        if (!isNaN(date.getTime())) {
+            // Convert to the target timezone before formatting to avoid off-by-one day errors
+            const zonedDate = toZonedTime(date, TIMEZONE);
+            return formatDateFns(zonedDate, 'yyyy-MM-dd');
+        }
+    } catch (e) {
+        // Ignore parsing errors and return original string
+    }
+
+    return strValue; // Fallback to original string if parsing fails
 }
 
 function findHeaderMapping(header: string, availableHeaders: { [key: string]: string[] }): { mapped: string; confidence: number } | null {
-  const lowerHeader = String(header || '').toLowerCase().trim().replace(/\s+/g, ' ');
+  const lowerHeader = String(header || '').toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, ' ');
   if (!lowerHeader) return null;
 
   for (const standardHeader in availableHeaders) {
@@ -69,14 +95,14 @@ function findHeaderRowIndex(data: any[][]): number {
 
     let score = 0;
     row.forEach(cell => {
-      const sCell = String(cell || '').toLowerCase().trim();
+      const sCell = String(cell || '').toLowerCase().trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       if (allKeywords.includes(sCell)) score++;
     });
 
     const hasMatricule = row.some(c => findHeaderMapping(String(c), { 'Matricule.': SHARED_HEADERS['Matricule.'] }));
-    const hasName = row.some(c => findHeaderMapping(String(c), { 'Name': SHARED_HEADERS['Name'] }));
+    const hasNameOrDate = row.some(c => findHeaderMapping(String(c), { 'Name': SHARED_HEADERS['Name'], 'Date': ATTENDANCE_HEADERS['Date'] }));
 
-    if (score > maxScore && hasMatricule) {
+    if (score > maxScore && hasMatricule && hasNameOrDate) {
       maxScore = score;
       bestIndex = i;
     }
@@ -96,12 +122,10 @@ function detectPeriod(data: any[][], headerRowIndex: number): { start?: string; 
             const nextCell = row[j + 1];
 
             if (PERIOD_KEYS.start.includes(cell) && nextCell) {
-                const dateVal = Number(nextCell);
-                period.start = formatDate(!isNaN(dateVal) && dateVal > 10000 ? excelSerialDateToJSDate(dateVal) : String(nextCell));
+                period.start = normalizeDateValue(nextCell);
             }
             if (PERIOD_KEYS.end.includes(cell) && nextCell) {
-                const dateVal = Number(nextCell);
-                period.end = formatDate(!isNaN(dateVal) && dateVal > 10000 ? excelSerialDateToJSDate(dateVal) : String(nextCell));
+                period.end = normalizeDateValue(nextCell);
             }
         }
     }
@@ -111,7 +135,7 @@ function detectPeriod(data: any[][], headerRowIndex: number): { start?: string; 
 function detectFormat(mappedHeaders: string[], period: { start?: string; end?: string }): CorrectionReport['detected_format'] {
     const has = (key: string) => mappedHeaders.includes(key);
 
-    if (has('Matricule.') && has('Temps.')) return 'attendance';
+    if (has('Matricule.') && (has('Date') || has('Punch') || has('Hours'))) return 'attendance';
     if (has('Matricule.') && has('Department') && (period.start || period.end)) return 'payroll';
     if (has('Matricule.') && has('Department')) return 'personnel';
     return 'unknown';
@@ -194,7 +218,10 @@ export function analyzeAndCorrectFile(rawData: any[][]): {
       const record: Record<string, any> = {};
       
       Object.entries(indexToStandardHeader).forEach(([index, standardHeader]) => {
-        const val = row[parseInt(index)];
+        let val = row[parseInt(index)];
+        if (standardHeader === 'Date') {
+            val = normalizeDateValue(val);
+        }
         record[standardHeader] = (standardHeader === 'Matricule.') ? matricule : val;
       });
 
@@ -205,6 +232,12 @@ export function analyzeAndCorrectFile(rawData: any[][]): {
         record['FirstName'] = parts.join(' ');
       }
       
+      // Rename legacy `Temps.` to `Punch` if it contains time-like data
+      if (record['Temps.'] && !record['Punch']) {
+        record['Punch'] = record['Temps.'];
+        delete record['Temps.'];
+      }
+
       delete record['Name'];
 
       standardizedRecords.push(record);

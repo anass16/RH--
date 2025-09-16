@@ -1,6 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { Upload, File, AlertCircle, CheckCircle, Info, Download } from 'lucide-react';
 import { downloadCSV } from '../utils/csvDownloader';
+import { useI18n } from '../contexts/I18nContext';
 
 interface FileUploadProps {
   onFileProcessed: (file: File) => Promise<void>;
@@ -19,18 +20,19 @@ const FileUpload: React.FC<FileUploadProps> = ({
   accept = ".xls,.xlsx,.csv",
   multiple = false 
 }) => {
+  const { t } = useI18n();
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [uploadStatus, setUploadStatus] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [uploadStatus, setUploadStatus] = useState<{ type: 'success' | 'error' | 'info'; message: string; fileName?: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const processFile = async (file: File) => {
     setIsProcessing(true);
-    setUploadStatus({ type: 'info', message: 'Processing file... This may take a moment.' });
+    setUploadStatus({ type: 'info', message: t('upload_status_processing') });
 
     try {
       await onFileProcessed(file);
-      setUploadStatus({ type: 'success', message: `File "${file.name}" processed. Check import history for details.` });
+      setUploadStatus({ type: 'success', message: t('upload_status_success').replace('{fileName}', file.name), fileName: file.name });
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
       setUploadStatus({ type: 'error', message: errorMessage });
@@ -62,8 +64,7 @@ const FileUpload: React.FC<FileUploadProps> = ({
         <div className="flex items-start space-x-2">
           <Info className="w-5 h-5 text-blue-600 mt-0.5" />
           <div className="text-sm text-blue-800">
-            <p className="font-medium mb-2">Important: All files must contain a 'Matricule' column.</p>
-            <p>Rows without a Matricule will be quarantined and not imported.</p>
+            <p className="font-medium">{t('upload_info_matricule')}</p>
           </div>
         </div>
       </div>
@@ -78,11 +79,11 @@ const FileUpload: React.FC<FileUploadProps> = ({
             {isProcessing ? <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-green-600"></div> : <Upload className="h-12 w-12 text-gray-400" />}
           </div>
           <div>
-            <p className="text-lg font-medium text-gray-900">{isProcessing ? 'Processing...' : 'Drop files here or browse'}</p>
+            <p className="text-lg font-medium text-gray-900">{isProcessing ? t('upload_status_processing') : t('upload_drop_zone_text')}</p>
             <p className="text-sm text-gray-500 mt-1">Supports .xls, .xlsx, and .csv</p>
           </div>
           <button onClick={handleBrowseClick} disabled={isProcessing} className="inline-flex items-center px-4 py-2 border border-transparent text-sm font-medium rounded-md text-white bg-green-600 hover:bg-green-700 disabled:opacity-50">
-            <File className="w-4 h-4 mr-2" /> Browse Files
+            <File className="w-4 h-4 mr-2" /> {t('upload_btn_browse')}
           </button>
         </div>
       </div>
@@ -96,21 +97,21 @@ const FileUpload: React.FC<FileUploadProps> = ({
 
       {(lastUploadReports.suggestions || lastUploadReports.conflicts || lastUploadReports.unmatched_attendance) && (
         <div className="bg-yellow-50 p-4 rounded-lg border border-yellow-200 space-y-3">
-            <h4 className="font-medium text-yellow-800">Post-Upload Reports</h4>
+            <h4 className="font-medium text-yellow-800">{t('upload_report_title')}</h4>
             <div className="flex flex-wrap gap-3">
             {lastUploadReports.suggestions && (
                 <button onClick={() => downloadCSV(lastUploadReports.suggestions!, 'merge_suggestions.csv')} className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md text-white bg-yellow-600 hover:bg-yellow-700">
-                    <Download className="w-4 h-4 mr-2" /> Download Suggestions ({lastUploadReports.suggestions.length - 1} rows)
+                    <Download className="w-4 h-4 mr-2" /> {t('upload_btn_download_suggestions').replace('{count}', String(lastUploadReports.suggestions.length - 1))}
                 </button>
             )}
             {lastUploadReports.conflicts && (
                 <button onClick={() => downloadCSV(lastUploadReports.conflicts!, 'conflicts.csv')} className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md text-white bg-red-600 hover:bg-red-700">
-                    <Download className="w-4 h-4 mr-2" /> Download Conflicts ({lastUploadReports.conflicts.length - 1} rows)
+                    <Download className="w-4 h-4 mr-2" /> {t('upload_btn_download_conflicts').replace('{count}', String(lastUploadReports.conflicts.length - 1))}
                 </button>
             )}
             {lastUploadReports.unmatched_attendance && (
                 <button onClick={() => downloadCSV(lastUploadReports.unmatched_attendance!, 'unmatched_attendance.csv')} className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md text-white bg-orange-600 hover:bg-orange-700">
-                    <Download className="w-4 h-4 mr-2" /> Download Unmatched Attendance ({lastUploadReports.unmatched_attendance.length - 1} rows)
+                    <Download className="w-4 h-4 mr-2" /> {t('upload_btn_download_unmatched').replace('{count}', String(lastUploadReports.unmatched_attendance.length - 1))}
                 </button>
             )}
             </div>

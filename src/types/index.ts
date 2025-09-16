@@ -6,6 +6,12 @@ export interface AttendanceRecord {
   punchType: 'IN' | 'OUT';
   note?: string;
   operation?: string;
+  // Fields from file for pro analytics
+  rawDate?: string;
+  rawTime?: string;
+  rawHours?: number;
+  rawAbsence?: string;
+  rawLateness?: number;
 }
 
 export interface PayrollRecord {
@@ -47,6 +53,8 @@ export interface UploadSummary {
   // Attendance-specific
   matchedRows?: number;
   unmatchedRows?: number;
+  absentRowsFromFile?: number;
+  recomputeMs?: number;
 }
 
 export interface ImportHistory {

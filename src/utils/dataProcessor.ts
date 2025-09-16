@@ -1,5 +1,6 @@
 import { Employee, UploadSummary, AttendanceRecord } from '../types';
 import { calculateNameSimilarity } from './stringSimilarity';
+import { importAbsencesFromFile } from '../services/absenceManager';
 
 type UpsertResult = {
   employees: Employee[];
@@ -130,17 +131,22 @@ export const upsertEmployeeData = (
 
 export const linkAttendanceData = (
   existingEmployees: Employee[],
-  attendanceRecordsFromFile: Record<string, any>[]
+  attendanceRecordsFromFile: Record<string, any>[],
+  uploadId: string
 ): {
   employees: Employee[];
-  summary: { matchedRows: number; unmatchedRows: number };
+  summary: { matchedRows: number; unmatchedRows: number; absentRowsFromFile: number };
   unmatchedRows: any[][];
 } => {
-  const summary = { matchedRows: 0, unmatchedRows: 0 };
-  const unmatchedRows: any[][] = [['Matricule', 'Name', 'Time', 'Reason']];
+  const summary = { matchedRows: 0, unmatchedRows: 0, absentRowsFromFile: 0 };
+  const unmatchedRows: any[][] = [['Matricule', 'Name', 'Date', 'Reason']];
   const employeeMap = new Map<string, Employee>(
     existingEmployees.map(emp => [normalizeMatricule(emp.matricule), JSON.parse(JSON.stringify(emp))])
   );
+
+  // This function now handles both attendance punches and absence records from the file.
+  const absenceReport = importAbsencesFromFile(attendanceRecordsFromFile, uploadId);
+  summary.absentRowsFromFile = absenceReport.imported;
 
   attendanceRecordsFromFile.forEach(record => {
     const matricule = normalizeMatricule(record['Matricule.']);
@@ -150,23 +156,40 @@ export const linkAttendanceData = (
 
     if (employee) {
       summary.matchedRows++;
+      
+      const punchDateTime = record['Punch'] || record['Date'];
+      
       const newAttendanceRecord: AttendanceRecord = {
         employeeId: employee.matricule,
         employeeName: `${employee.firstName} ${employee.lastName}`,
         department: employee.department,
-        punchDateTime: String(record['Temps.'] || new Date().toISOString()),
-        punchType: String(record['E/S.'] || '').toUpperCase().includes('OUT') ? 'OUT' : 'IN',
+        punchDateTime: String(punchDateTime || new Date().toISOString()),
+        punchType: String(record['Punch'] || '').toUpperCase().includes('OUT') ? 'OUT' : 'IN',
         note: String(record['Note.'] || ''),
         operation: String(record['Opération.'] || ''),
+        rawDate: record['Date'],
+        rawTime: record['Punch'],
+        rawHours: record['Hours'],
+        rawAbsence: record['Absence'],
+        rawLateness: record['Lateness'],
       };
+
+      if (!employee.attendanceRecords) {
+        employee.attendanceRecords = [];
+      }
+      // Filter out pure absence markers from becoming punch records
+      if (newAttendanceRecord.rawAbsence && !newAttendanceRecord.rawTime && !newAttendanceRecord.rawHours) {
+        return;
+      }
       employee.attendanceRecords.push(newAttendanceRecord);
       employee.updatedAt = new Date().toISOString();
+
     } else {
       summary.unmatchedRows++;
       unmatchedRows.push([
         record['Matricule.'],
-        record['Nom.'] || record['Name'] || '',
-        record['Temps.'] || '',
+        record['Name'] || '',
+        record['Date'] || '',
         'No employee found with this Matricule'
       ]);
     }
